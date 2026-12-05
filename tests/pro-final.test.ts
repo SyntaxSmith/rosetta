@@ -20,6 +20,53 @@ function branch(prefix: string): ConversationMapping {
 }
 
 describe("reasoning state and selected completion branches", () => {
+  test("accepts a selected final-channel reply after thoughts without a recap", () => {
+    const mapping = branch("a");
+    delete mapping["a-recap"];
+    const final = mapping["a-final"]!;
+    final.parent = "a-thought";
+    final.message!.channel = "final";
+    final.message!.metadata!.model_slug = "gpt-6-pro";
+
+    expect(evaluateProTurnCompletion(mapping, turn, "a-final")).toMatchObject({
+      done: true, finalText: "answer a", finalMessageId: "a-final", modelSlug: "gpt-6-pro",
+    });
+    expect(evaluateProTurnCompletion(mapping, turn).done).toBe(false);
+    expect(evaluateProTurnCompletion(mapping, turn, "a-thought").done).toBe(false);
+    expect(evaluateProTurnCompletion(mapping, "another-turn", "a-final").done).toBe(false);
+    final.message!.end_turn = false;
+    expect(evaluateProTurnCompletion(mapping, turn, "a-final").done).toBe(false);
+  });
+
+  test("rejects commentary even with a recap and a stop flag", () => {
+    const mapping = branch("a");
+    mapping["a-final"]!.message!.channel = "commentary";
+    expect(evaluateProTurnCompletion(mapping, turn, "a-final").done).toBe(false);
+  });
+
+  test("a post-response survey selects only its evaluated answer in the same turn", () => {
+    const mapping = branch("a");
+    delete mapping["a-recap"];
+    const answer = mapping["a-final"]!;
+    answer.parent = "a-thought";
+    answer.message!.channel = "final";
+    const survey = structuredClone(answer);
+    survey.parent = "a-final";
+    survey.message!.id = "survey";
+    survey.message!.content!.parts = ["[client_defined_widget]"];
+    survey.message!.metadata!.post_response_feedback = { evaluated_message_id: "a-final" };
+    mapping.survey = survey;
+
+    expect(evaluateProTurnCompletion(mapping, turn, "survey")).toMatchObject({
+      done: true, finalText: "answer a", finalMessageId: "a-final",
+    });
+    survey.message!.metadata!.turn_exchange_id = "another-turn";
+    expect(evaluateProTurnCompletion(mapping, turn, "survey").done).toBe(false);
+    survey.message!.metadata!.turn_exchange_id = turn;
+    survey.message!.metadata!.post_response_feedback.evaluated_message_id = "another-answer";
+    expect(evaluateProTurnCompletion(mapping, turn, "survey").done).toBe(false);
+  });
+
   test.each(["reasoning", "future_node", "text"])("rejects resumed %s reasoning", (type) => {
     const mapping = branch("a");
     mapping.resumed = structuredClone(mapping["a-thought"]!);

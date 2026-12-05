@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   pollConversationForFinal,
@@ -306,8 +307,9 @@ describe("Pro stream-to-REST completion gate", () => {
 });
 
 describe("bootstrap SSE capture", () => {
-  function bootstrapHarness(text: string, failed: boolean, model = "gpt-6-pro") {
+  function bootstrapHarness(text: string, failed: boolean, model = "gpt-6-pro", sendBlocked?: "dialog" | "lane") {
     const handlers: Record<string, (event: any) => unknown> = {};
+    const sendClick = vi.fn();
     const subscribe = (name: string) => (handler: (event: any) => unknown) => {
       handlers[name] = handler;
       return () => { delete handlers[name]; };
@@ -356,7 +358,23 @@ describe("bootstrap SSE capture", () => {
         enable: vi.fn(async () => undefined),
         evaluate: vi.fn(async ({ expression }: { expression: string }) => {
           if (expression.includes("document.hasFocus")) return { result: { value: true } };
+          if (expression.includes("instant, expanded, dialog")) {
+            return { result: { value: { instant: true, expanded: false } } };
+          }
           if (expression.includes("sendBtn.click")) {
+            if (sendBlocked) {
+              const picker = { textContent: sendBlocked === "lane" ? "6.2 Astra Pro" : "即时" };
+              const dialog = { getClientRects: () => [1], getAttribute: () => "Usage limit" };
+              const value = runInNewContext(expression, {
+                document: {
+                  querySelector: (selector: string) => selector.includes("reasoning") ? picker : { click: sendClick },
+                  querySelectorAll: () => sendBlocked === "dialog" ? [dialog] : [],
+                },
+                getComputedStyle: () => ({ visibility: "visible" }),
+              });
+              return { result: { value } };
+            }
+            sendClick();
             handlers.paused?.({ requestId: "fetch-bootstrap", request: {
               url: "https://chatgpt.com/backend-api/f/conversation",
               postData: JSON.stringify({ model: "gpt-5-6", messages: [] }), headers: {},
@@ -377,8 +395,15 @@ describe("bootstrap SSE capture", () => {
     const run = () => runConversationInTab(session, client, {
       prompt: "test prompt", model, conversationId: HANDOFF.conversationId,
     }, { timeoutMs: 1_000, keepConversation: true });
-    return { run, Network, session };
+    return { run, Network, Fetch, session, sendClick };
   }
+
+  test.each(["dialog", "lane"] as const)("does not click send when blocked by %s", async (blocker) => {
+    const harness = bootstrapHarness("", false, "gpt-5-6", blocker);
+    await expect(harness.run()).rejects.toThrow(blocker === "dialog" ? "Usage limit" : "still in Pro mode");
+    expect(harness.sendClick).not.toHaveBeenCalled();
+    expect(harness.Fetch.continueRequest).not.toHaveBeenCalled();
+  });
 
   test("a captured handoff survives the page abort and still verifies the final turn", async () => {
     const text = `data: ${JSON.stringify({ type: "stream_handoff",

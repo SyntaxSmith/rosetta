@@ -7,6 +7,7 @@ export interface ConversationMappingMessage {
   id?: string;
   author?: { role?: string };
   recipient?: string;
+  channel?: string | null;
   create_time?: number;
   content?: { content_type?: string; parts?: unknown[] };
   status?: string;
@@ -17,6 +18,7 @@ export interface ConversationMappingMessage {
     poll_interval_ms?: number;
     reasoning_status?: string;
     finish_details?: { type?: string };
+    post_response_feedback?: { evaluated_message_id?: string };
   } & Record<string, unknown>;
 }
 
@@ -54,9 +56,9 @@ type KeyedMessage = {
  *   ... reasoning nodes -> reasoning_recap(reasoning_ended)
  *       -> recipient=all text(finish_details.type=stop)
  *
- * We therefore require that topology and reject any candidate followed by (or
- * graph-incomparable with) an `is_reasoning` node from the same turn, regardless
- * of content type. An optional current_node mapping key can select between
+ * Newer turns can omit the recap and mark the selected terminal text with
+ * channel="final" instead. For both formats we check for later or incomparable
+ * reasoning nodes from the same turn. An optional current_node key can select between
  * completed branches, but cannot excuse unresolved reasoning on another branch.
  * Failing closed is intentional: an unverifiable response must not be
  * returned or persisted as though it were the final answer.
@@ -91,15 +93,13 @@ export function evaluateProTurnCompletion(
     // still carry end_turn=true.
     message.metadata?.reasoning_status === "reasoning_ended"
   );
-  if (reasoningEnded.length === 0) {
-    return { done: false, reason: "trusted reasoning_ended signal not present" };
-  }
-
   const terminalTexts = turnMessages.filter(({ message }) => {
     const parts = message.content?.parts;
     const finishType = message.metadata?.finish_details?.type;
     return message.content?.content_type === "text" &&
       message.recipient === "all" &&
+      !message.metadata?.post_response_feedback &&
+      (message.channel == null || message.channel === "final") &&
       message.status === "finished_successfully" &&
       message.end_turn === true &&
       // finish_details is absent entirely on minimal Pro turns (observed
@@ -114,13 +114,17 @@ export function evaluateProTurnCompletion(
       parts[0].length > 0;
   });
 
-  const afterReasoningEnded = terminalTexts.filter(({ key }) =>
+  const hasSelection = currentNodeKey !== undefined && currentNodeKey !== null;
+  const verifiedTexts = terminalTexts.filter(({ key, message }) =>
+    (hasSelection && message.channel === "final") ||
     reasoningEnded.some((ended) => isDescendantOf(mapping, key, ended.key))
   );
-  if (afterReasoningEnded.length === 0) {
+  if (verifiedTexts.length === 0) {
     return {
       done: false,
-      reason: "no terminal recipient=all text after trusted reasoning_ended",
+      reason: reasoningEnded.length === 0
+        ? "trusted reasoning_ended signal not present"
+        : "no terminal recipient=all text after trusted reasoning_ended",
     };
   }
 
@@ -132,23 +136,30 @@ export function evaluateProTurnCompletion(
   // and only discount historical reasoning on other independently finished
   // branches. A stale pointer, unfinished sibling, or corrupt ancestry must
   // not turn a progress message into a final answer.
-  const hasSelection = currentNodeKey !== undefined && currentNodeKey !== null;
-  let candidates = afterReasoningEnded;
+  let candidates = verifiedTexts;
   if (hasSelection) {
     if (typeof currentNodeKey !== "string" || !hasValidAncestry(mapping, currentNodeKey)) {
       return { done: false, reason: "invalid current_node or ancestry" };
     }
-    const completeLeaves = afterReasoningEnded.filter(({ key }) =>
+    const completeLeaves = verifiedTexts.filter(({ key }) =>
       hasValidAncestry(mapping, key) &&
-      !afterReasoningEnded.some((other) => isDescendantOf(mapping, other.key, key))
+      !verifiedTexts.some((other) => isDescendantOf(mapping, other.key, key))
     );
-    candidates = completeLeaves.filter(({ key }) => key === currentNodeKey);
+    // A post-answer survey can become current_node. It points directly to
+    // the answer it evaluates, both by parent key and by message id.
+    const selected = mapping[currentNodeKey]!;
+    const feedback = selected.message?.metadata?.post_response_feedback;
+    const selectedAnswer = feedback && selected.parent &&
+      selected.message?.metadata?.turn_exchange_id === turnExchangeId &&
+      feedback.evaluated_message_id === mapping[selected.parent]?.message?.id
+      ? selected.parent : currentNodeKey;
+    candidates = completeLeaves.filter(({ key }) => key === selectedAnswer);
     if (candidates.length !== 1) {
       return { done: false, reason: "current_node is not a verified terminal leaf for this turn" };
     }
     if (!activeReasoning.every((active) =>
-      active.key !== currentNodeKey &&
-      !isDescendantOf(mapping, active.key, currentNodeKey) &&
+      active.key !== selectedAnswer &&
+      !isDescendantOf(mapping, active.key, selectedAnswer) &&
       completeLeaves.some((leaf) => isDescendantOf(mapping, leaf.key, active.key))
     )) {
       return { done: false, reason: "unresolved reasoning remains on selected or sibling branch" };

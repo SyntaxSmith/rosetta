@@ -26,6 +26,9 @@ import {
   SEND_BUTTON_SELECTOR,
   STOP_BUTTON_SELECTOR,
 } from "./composer.constants.js";
+import {
+  COMPOSER_DIALOG, INSTANT_COMPOSER, PRO_COMPOSER, isProModel, needsInstantComposer, selectInstantComposer,
+} from "./composer-mode.js";
 
 const DBG = !!process.env["ROSETTA_DEBUG"];
 const DBG_LOG = process.env["ROSETTA_DEBUG_LOG"];
@@ -654,7 +657,7 @@ export async function runConversationInTab(
     }
     dbg("driveComposerSend begin");
     const dcsStart = Date.now();
-    await driveComposerSend(client, input.prompt);
+    await driveComposerSend(client, input);
     dbg("driveComposerSend done", { ms: Date.now() - dcsStart });
 
     // Wait for the page to actually issue /backend-api/f/conversation —
@@ -702,6 +705,15 @@ export async function runConversationInTab(
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
       if (sendInFlight() || completionSettled) break;
 
+      // Check for a blocking page dialog without dismissing usage or billing prompts.
+      if (Date.now() - lastProbeAt < PROBE_INTERVAL_MS) continue;
+      lastProbeAt = Date.now();
+      const composer = await probeComposerProgress(client);
+      if (sendInFlight() || completionSettled) break;
+      if (composer.dialog) {
+        throw new RosettaRequestError(`ChatGPT is blocked by a dialog: ${composer.dialog}`, 0, undefined, "trigger-failed");
+      }
+
       // Should we even consider a redo yet?
       let consider = false;
       if (prepareSeen && prepareSeenAt !== undefined) {
@@ -711,12 +723,7 @@ export async function runConversationInTab(
       }
       if (!consider) continue;
 
-      // Throttle the Stop-button probe; the inner sleep already polls
-      // `claimed` cheaply.
-      if (Date.now() - lastProbeAt < PROBE_INTERVAL_MS) continue;
-      lastProbeAt = Date.now();
-      const stopVisible = await isStopButtonVisible(client);
-      if (stopVisible) {
+      if (composer.stopVisible) {
         dbg("stop-button visible — pipeline genuinely in flight, keep waiting", {
           prepareSeen,
           waitedMs: Date.now() - sendWaitStart,
@@ -741,7 +748,7 @@ export async function runConversationInTab(
       // Reset so the next attempt's prepare resets the grace clock.
       prepareSeen = false;
       prepareSeenAt = undefined;
-      await driveComposerSend(client, input.prompt);
+      await driveComposerSend(client, input);
     }
     if (!sendInFlight() && !completionSettled) {
       dbg("send never observed on the wire after wait — aborting", {
@@ -1000,19 +1007,20 @@ function alignThinkingEffort(body: Record<string, unknown>, input: RunConversati
 // Send-but-disabled — but Send-disabled is exactly the swallowed-click
 // signature (composer cleared, no pipeline running) and means we should
 // redo, not keep waiting.
-async function isStopButtonVisible(
+async function probeComposerProgress(
   client: RosettaSession["client"],
-): Promise<boolean> {
+): Promise<{ dialog?: string; stopVisible?: boolean }> {
   const r = await client.Runtime.evaluate({
     expression: `(() => {
+      const dialog = ${COMPOSER_DIALOG};
       const btn = document.querySelector(${JSON.stringify(STOP_BUTTON_SELECTOR)}) ||
         Array.from(document.querySelectorAll('button[aria-label]'))
           .find(b => /^stop(?: |$)/i.test(b.getAttribute('aria-label') || ''));
-      return !!btn;
+      return { dialog, stopVisible: !!btn };
     })()`,
     returnByValue: true,
   });
-  return r.result?.value === true;
+  return (r.result?.value as { dialog?: string; stopVisible?: boolean } | undefined) ?? {};
 }
 
 // Global mutex for the focus-bound typing phase. Input.insertText and
@@ -1025,7 +1033,7 @@ let typeMutex: Promise<unknown> = Promise.resolve();
 
 async function driveComposerSend(
   client: RosettaSession["client"],
-  promptText: string,
+  input: RunConversationInput,
 ): Promise<void> {
   let release!: () => void;
   const next = new Promise<void>((resolve) => {
@@ -1035,7 +1043,7 @@ async function driveComposerSend(
   typeMutex = next;
   await prev;
   try {
-    await driveComposerSendInner(client, promptText);
+    await driveComposerSendInner(client, input);
   } finally {
     release();
   }
@@ -1043,9 +1051,12 @@ async function driveComposerSend(
 
 async function driveComposerSendInner(
   client: RosettaSession["client"],
-  promptText: string,
+  input: RunConversationInput,
 ): Promise<void> {
   const { Runtime, Input, Page } = client;
+  const promptText = input.prompt;
+  const requireInstant = needsInstantComposer(input);
+  const forbidPro = !isProModel(input.model);
   // ChatGPT's composer is ProseMirror; its internal state updates only on
   // events it recognizes. Strategy:
   //   1. Page.bringToFront + small settle delay so insertText/dispatchKeyEvent
@@ -1071,6 +1082,8 @@ async function driveComposerSendInner(
     await Page.bringToFront().catch(() => undefined);
     const r = await Runtime.evaluate({
       expression: `(() => {
+        const dialog = ${COMPOSER_DIALOG};
+        if (dialog) return dialog;
         const ce = document.querySelector(${JSON.stringify(COMPOSER_EDITOR_SELECTOR)});
         const ta = document.querySelector('textarea');
         const target = ce || ta;
@@ -1079,6 +1092,9 @@ async function driveComposerSendInner(
       })()`,
       returnByValue: true,
     });
+    if (typeof r.result?.value === "string") {
+      throw new RosettaRequestError(`ChatGPT is blocked by a dialog: ${r.result.value}`, 0, undefined, "trigger-failed");
+    }
     if (r.result?.value === true) {
       hasFocus = true;
       break;
@@ -1094,6 +1110,7 @@ async function driveComposerSendInner(
       "trigger-failed",
     );
   }
+  if (requireInstant) await selectInstantComposer(client);
   // Now insertText reliably lands.
   // Fresh routes can restore an unsent draft in the redesigned composer.
   // Replace that editor's contents rather than appending our prompt to it.
@@ -1101,13 +1118,16 @@ async function driveComposerSendInner(
     expression: `(() => {
       const ce = document.querySelector(${JSON.stringify(COMPOSER_EDITOR_SELECTOR)});
       if (ce) {
+        ce.focus();
         const range = document.createRange();
         range.selectNodeContents(ce);
         const selection = window.getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
       } else {
-        document.querySelector('textarea')?.select();
+        const ta = document.querySelector('textarea');
+        ta?.focus();
+        ta?.select();
       }
     })()`,
   });
@@ -1195,6 +1215,10 @@ async function driveComposerSendInner(
   while (Date.now() < clickDeadline) {
     const r = await Runtime.evaluate({
       expression: `(() => {
+        const dialog = ${COMPOSER_DIALOG};
+        if (dialog) return { state: "blocked", dialog };
+        if (${forbidPro} && (${PRO_COMPOSER})) return { state: "wrong-lane", reason: "The webpage is still in Pro mode." };
+        if (${requireInstant} && !(${INSTANT_COMPOSER})) return { state: "wrong-lane", reason: "The webpage did not confirm Instant mode." };
         const sendBtn =
           document.querySelector(${JSON.stringify(SEND_BUTTON_SELECTOR)}) ||
           Array.from(document.querySelectorAll('button[aria-label]'))
@@ -1208,7 +1232,11 @@ async function driveComposerSendInner(
       })()`,
       returnByValue: true,
     });
-    const v = r.result?.value as { state: string } | undefined;
+    const v = r.result?.value as { state: string; dialog?: string; reason?: string } | undefined;
+    if (v?.state === "blocked" || v?.state === "wrong-lane") {
+      const message = v.dialog ? `ChatGPT is blocked by a dialog: ${v.dialog}` : `${v.reason} No prompt was sent.`;
+      throw new RosettaRequestError(message, 0, undefined, "trigger-failed");
+    }
     if (DBG && v?.state && v.state !== lastState) dbg("send-button state", v.state);
     if (v?.state) lastState = v.state;
     if (v?.state === "clicked") { dbg("send-button CLICKED"); return; }
