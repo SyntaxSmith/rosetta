@@ -7,12 +7,12 @@ description: Call ChatGPT Pro via the rosetta MCP `consult` tool. Use when you w
 
 Tool: `mcp__rosetta__consult` (one tool, returns assistant text only — no files, no images).
 
-## Model selection (2026-07, GPT-5.6 "Sol" lineup)
+## Model selection
 
-**Default is `gpt-5-6-pro` (Pro) — use it for everything.** rosetta exists precisely for Pro access; if a task doesn't merit Pro, it usually shouldn't go through rosetta at all (answer it yourself or use codex). Don't downgrade the model to "save" anything.
+Omit `model` and `thinkingEffort` for the default web model, **6.2 Astra Pro**. Rosetta 0.4.6 selects this mode in the ChatGPT picker. The request and final answer identify it as `gpt-6.2-astra-wm` with effort `ultra`.
 
 - Non-Pro slugs (`gpt-5-6-thinking`, `gpt-5-6`, `gpt-5-5`) exist via `model`, but only pass them when the user explicitly asks for a cheaper/faster tier.
-- `thinkingEffort`: `"standard" | "extended" | "max"` — the web UI's 中/高/极高 lanes are `gpt-5-6-thinking` with these three values. Omit to use the model's natural default.
+- With the legacy `gpt-5-6-thinking` model, the 中/高/极高 settings correspond to `standard`, `extended`, and `max`.
 
 ## When to call
 

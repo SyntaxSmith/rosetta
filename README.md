@@ -10,7 +10,7 @@ Programmatic access to **ChatGPT (incl. Pro)** from Node, by translating between
 
 ## What it does
 
-- **Pro support**: `runConversation({ model: "gpt-6-pro", ... })` follows the `stream_handoff` event, opens the WebSocket second leg, and aggregates the live CoT until `message_stream_complete` — same UX as the chatgpt.com UI but returnable from Node.
+- **Pro support** — Rosetta selects 6.2 Astra Pro in the web picker and verifies the final answer for the requested turn. The web model identifier is `gpt-6.2-astra-wm` and its Pro reasoning effort is `ultra`.
 - **Instant models too**: non-Pro slugs (`gpt-5-6` default; `gpt-5-5` is the web UI's 极速 lane) return in seconds via the same path.
 - **Multi-turn**: pass `conversationId` + `parentMessageId` (or use `recall: "thread"` for persistence).
 - **Concurrency**: each call spawns its own tab; many calls can stream in parallel.
@@ -66,7 +66,7 @@ Sign in once; the profile persists. Subsequent runs reuse the cookies.
 ## CLI
 
 ```bash
-# default = Pro (gpt-6-pro, GPT-6)
+# default = 6.2 Astra Pro
 rosetta run "Explain idempotent matrices in three sentences."
 
 # cheaper tier via explicit slug
@@ -104,16 +104,16 @@ const session = await openSession({ port: 9222 });
 // One-shot
 const result = await runConversation(session, {
   prompt: "What's the area of a triangle with sides 3, 4, 5?",
-  model: "gpt-6-pro",           // Pro (GPT-6)
+  model: "gpt-6.2-astra-wm",    // 6.2 Astra Pro
 });
 console.log(result.text);       // "6"
-console.log(result.modelSlug);  // "gpt-6-pro"
+console.log(result.modelSlug);  // "gpt-6.2-astra-wm"
 console.log(result.tookMs);     // ~30000 for trivial prompts
 
 // Streaming
 await runConversation(
   session,
-  { prompt: "...", model: "gpt-6-pro" },
+  { prompt: "...", model: "gpt-6.2-astra-wm" },
   { onChunk: (delta) => process.stdout.write(delta) },
 );
 
@@ -140,7 +140,7 @@ const r3 = await runConversation(session, {
 // Multiple files (sequential, fail-fast) + Pro for harder tasks.
 await runConversation(session, {
   prompt: "Cross-reference these two PDFs and list contradictions.",
-  model: "gpt-6-pro",
+  model: "gpt-6.2-astra-wm",
   attachments: [
     { path: "./paper-v1.pdf" },
     { path: "./paper-v2.pdf" },
@@ -202,9 +202,9 @@ rosetta ships an MCP server (`rosetta-mcp` binary) that speaks Model Context Pro
 ```
 consult({
   prompt:           string,    // required
-  pro?:             boolean,   // redundant — gpt-6-pro is already the default
+  pro?:             boolean,   // 6.2 Astra Pro is the default
   model?:           string,    // explicit slug (overrides `pro`)
-  thinkingEffort?:  string,    // "standard" | "extended" | "max" (the UI's 中/高/极高 lanes)
+  thinkingEffort?:  string,    // omit for Astra Pro (ultra)
   fresh?:           boolean,   // start a new conversation (see "Conversation model" below)
   recall?:          string,    // disk-persisted named thread (cross-session)
   conversationId?:  string,    // continue an explicit conversation by id
@@ -351,6 +351,7 @@ to a temporary directory, and hides its completed test conversations.
 
 ## Caveats
 
+- Set `ROSETTA_POLL_IDLE_MS=0` to disable the Pro conversation polling idle timeout. The overall call timeout still applies.
 - **Pro completion (0.4.5)** accepts a selected, finished `channel="final"` answer when the turn omits the reasoning recap. If a post-response survey becomes the selected node, Rosetta verifies that its parent is the evaluated answer in the same turn before returning the answer text.
 - **Pro branch selection (0.4.4)**: completion checks use `reasoning_status=is_reasoning` for every content type. When REST supplies `current_node`, it must identify a verified terminal leaf in the requested turn with valid ancestry. Completed sibling branches may contain historical reasoning, but unresolved reasoning on any same-turn branch still blocks completion. Without a selection pointer, ambiguous branches remain errors. Regeneration branch cases are covered by synthetic fixtures; a live multi-branch regeneration capture has not yet been validated.
 - **October 2026 picker and Pro completion**: the file-input click handler now calls `preventDefault()` and `showPicker()` after its eligibility checks. Rosetta temporarily suppresses that native dialog call, restores the original method, and supplies files through CDP. Pro `reasoning_recap` nodes may now carry `end_turn=false`; completion still requires a finished `reasoning_ended` recap followed by a nonempty, terminal `end_turn=true` answer in the exact same turn, with no later or incomparable reasoning branch.

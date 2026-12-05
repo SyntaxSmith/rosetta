@@ -44,6 +44,22 @@ describe("reasoning state and selected completion branches", () => {
     expect(evaluateProTurnCompletion(mapping, turn, "a-final").done).toBe(false);
   });
 
+  test("Astra can select a completed hidden thoughts node immediately after its final answer", () => {
+    const mapping = branch("a");
+    mapping["a-final"]!.message!.channel = "final";
+    const tail = structuredClone(mapping["a-thought"]!);
+    tail.parent = "a-final";
+    tail.message!.id = "tail";
+    tail.message!.metadata!.is_visually_hidden_from_conversation = true;
+    tail.message!.metadata!.reasoning_status = null;
+    mapping.tail = tail;
+    expect(evaluateProTurnCompletion(mapping, turn, "tail")).toMatchObject({
+      done: true, finalMessageId: "a-final", finalText: "answer a",
+    });
+    tail.message!.metadata!.reasoning_status = "is_reasoning";
+    expect(evaluateProTurnCompletion(mapping, turn, "tail").done).toBe(false);
+  });
+
   test("a post-response survey selects only its evaluated answer in the same turn", () => {
     const mapping = branch("a");
     delete mapping["a-recap"];

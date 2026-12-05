@@ -4,7 +4,7 @@
  * Chrome.
  *
  * Subcommands:
- *   run "<prompt>"              one-shot, default model gpt-6-pro
+ *   run "<prompt>"              one-shot, default 6.2 Astra Pro
  *   run --model <slug> ...      explicit model slug (non-Pro tiers etc.)
  *   run --effort <level> ...    thinking_effort override (standard|extended|max)
  *   run --recall [<thread>] ... thread into a persistent named context
@@ -20,6 +20,7 @@
  */
 
 import { parseArgs } from "node:util";
+import { ASTRA_MODEL } from "../src/astra.js";
 import {
   clearThread,
   fetchAvailableModels,
@@ -33,9 +34,9 @@ import {
 const HELP = `rosetta — ChatGPT (Pro) programmatic CLI
 
 Usage:
-  rosetta run "<prompt>"               one-shot, default model gpt-6-pro
+  rosetta run "<prompt>"               one-shot, default 6.2 Astra Pro (${ASTRA_MODEL}, ultra)
   rosetta run --model <slug> "<p>"     explicit model slug (non-Pro tiers etc.)
-  rosetta run --effort <level> "<p>"   thinking_effort override (standard|extended|max)
+  rosetta run --effort <level> "<p>"   thinking_effort override (standard|extended|max|ultra)
   rosetta run --recall <thread> "<p>"  thread into a persistent context
   rosetta run --stream "<prompt>"      stream tokens to stdout as they arrive
   rosetta run --attach <path> "<p>"    attach a local file (repeatable; PNG/PDF/CSV/...)
@@ -115,9 +116,7 @@ async function cmdRun(args: string[]): Promise<void> {
   }
   const port = Number(values.port ?? 9222);
   const host = values.host ?? "127.0.0.1";
-  const model = values.pro
-    ? "gpt-6-pro"
-    : (values.model ?? "gpt-6-pro");
+  const model = values.pro ? ASTRA_MODEL : (values.model ?? ASTRA_MODEL);
   const thinkingEffort = values.effort;
   const recall = values.recall;
   const stream = values.stream;

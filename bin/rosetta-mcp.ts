@@ -34,6 +34,7 @@
  */
 
 import { createRequire } from "node:module";
+import { ASTRA_MODEL } from "../src/astra.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -100,21 +101,21 @@ server.registerTool(
         .boolean()
         .optional()
         .describe(
-          "Force ChatGPT Pro (gpt-6-pro). Redundant — Pro is already the default; " +
+          "Use 6.2 Astra Pro, the default ChatGPT model. " +
             "kept for backward compatibility.",
         ),
       model: z
         .string()
         .optional()
         .describe(
-          "Explicit model slug (overrides `pro`). Default `gpt-6-pro` (GPT-6 Pro). Cheaper " +
+          `Explicit model slug (overrides pro). Default ${ASTRA_MODEL} (6.2 Astra Pro, ultra). Other ` +
             "tiers: `gpt-5-6-thinking` (thinking), `gpt-5-6` (base), `gpt-5-5-pro` (legacy Pro).",
         ),
       thinkingEffort: z
         .string()
         .optional()
         .describe(
-          "thinking_effort override: `standard` | `extended` | `max`. The web UI's " +
+          "6.2 Astra Pro defaults to ultra. Other thinking_effort values include standard, extended and max. The web UI's " +
             "中/高/极高 lanes are `gpt-5-6-thinking` with these three values. Omit to use " +
             "the model's natural default.",
         ),
@@ -189,7 +190,7 @@ server.registerTool(
     }, 60_000);
 
     try {
-      const model = args.model ?? "gpt-6-pro";
+      const model = args.model ?? ASTRA_MODEL;
       const usingNamedThread = typeof args.recall === "string" && args.recall.length > 0;
 
       // If `fresh` is set, wipe whichever thread we'd otherwise carry forward.

@@ -1,6 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { ChromeClient } from "./chrome.js";
 import type { RunConversationInput } from "./types.js";
+import { ASTRA_MODEL } from "./astra.js";
 
 const PICKER = 'button[data-composer-navigation-target="reasoning"]';
 export const PRO_COMPOSER = `/\\bpro\\b/i.test(document.querySelector(${JSON.stringify(PICKER)})?.textContent || '')`;
@@ -23,7 +24,7 @@ export function needsInstantComposer({ model, thinkingEffort }: RunConversationI
 }
 
 export function isProModel(model: string): boolean {
-  return /(?:^|-)pro(?:-|$)/i.test(model);
+  return model === ASTRA_MODEL || /(?:^|-)pro(?:-|$)/i.test(model);
 }
 
 interface PickerState {

@@ -50,5 +50,6 @@ test("the Instant request selects the webpage's leftmost lane before submission"
 test("does not mistake Pro or reasoning requests for Instant", () => {
   expect(needsInstantComposer({ model: "gpt-5-6", prompt: "test" })).toBe(true);
   expect(needsInstantComposer({ model: "gpt-6-pro", prompt: "test" })).toBe(false);
+  expect(needsInstantComposer({ model: "gpt-6.2-astra-wm", prompt: "test" })).toBe(false);
   expect(needsInstantComposer({ model: "gpt-5-6-thinking", prompt: "test" })).toBe(false);
 });

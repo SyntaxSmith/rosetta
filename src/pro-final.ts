@@ -16,7 +16,8 @@ export interface ConversationMappingMessage {
     model_slug?: string;
     turn_exchange_id?: string;
     poll_interval_ms?: number;
-    reasoning_status?: string;
+    reasoning_status?: string | null;
+    is_visually_hidden_from_conversation?: boolean;
     finish_details?: { type?: string };
     post_response_feedback?: { evaluated_message_id?: string };
   } & Record<string, unknown>;
@@ -149,9 +150,15 @@ export function evaluateProTurnCompletion(
     // the answer it evaluates, both by parent key and by message id.
     const selected = mapping[currentNodeKey]!;
     const feedback = selected.message?.metadata?.post_response_feedback;
-    const selectedAnswer = feedback && selected.parent &&
-      selected.message?.metadata?.turn_exchange_id === turnExchangeId &&
-      feedback.evaluated_message_id === mapping[selected.parent]?.message?.id
+    const message = selected.message;
+    const parent = selected.parent ? mapping[selected.parent]?.message : undefined;
+    // Astra can append a finished, hidden thoughts display node after its final text.
+    const hiddenTail = message?.author?.role === "assistant" && message.content?.content_type === "thoughts" &&
+      message.status === "finished_successfully" && message.end_turn === false &&
+      message.metadata?.is_visually_hidden_from_conversation === true &&
+      message.metadata.reasoning_status === null && !selected.children?.length && parent?.channel === "final";
+    const selectedAnswer = selected.parent && message?.metadata?.turn_exchange_id === turnExchangeId &&
+      ((feedback && feedback.evaluated_message_id === parent?.id) || hiddenTail)
       ? selected.parent : currentNodeKey;
     candidates = completeLeaves.filter(({ key }) => key === selectedAnswer);
     if (candidates.length !== 1) {

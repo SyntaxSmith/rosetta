@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import CDP from "chrome-remote-interface";
 import type { ChromeClient } from "./chrome.js";
+import { ASTRA_MODEL, ASTRA_PRO_EFFORT, selectAstraPro } from "./astra.js";
 import {
   aggregateAssistantMessage,
   parseConversationSse,
@@ -595,9 +596,9 @@ export async function runConversationInTab(
           await processResponse(e.requestId);
           return;
         }
-        if (!/-pro$/.test(input.model) && /^data:\s*\[DONE\]\s*$/m.test(text)) {
+        if (!isProModel(input.model) && /^data:\s*\[DONE\]\s*$/m.test(text)) {
           const result = await aggregateAssistantMessage(parseConversationSse(stringStream(text)), startedAt);
-          if (result.conversationId && result.messageId && !/-pro$/.test(result.modelSlug ?? "") &&
+          if (result.conversationId && result.messageId && !isProModel(result.modelSlug ?? "") &&
               (result.finishReason === "stop" || result.finishReason === "finished_successfully")) {
             completedInstantResult = result;
             dbg("instant SSE aborted after completed answer — returning captured response");
@@ -949,7 +950,11 @@ function rewriteBody(body: Record<string, unknown>, input: RunConversationInput)
     if (Array.isArray(clone.messages)) clone.messages = `[${clone.messages.length} msgs]`;
     process.stderr.write(`\n[ROSETTA_DEBUG_BODY] page-produced body:\n${JSON.stringify(clone, null, 2)}\n`);
   }
-  if (input.model) {
+  if (input.model === ASTRA_MODEL) {
+    if (body.model !== ASTRA_MODEL || body.thinking_effort !== (input.thinkingEffort ?? ASTRA_PRO_EFFORT)) {
+      throw new Error("The selected ChatGPT model and reasoning effort do not match the Astra request.");
+    }
+  } else if (input.model) {
     body.model = input.model;
     alignThinkingEffort(body, input);
   }
@@ -1111,6 +1116,9 @@ async function driveComposerSendInner(
     );
   }
   if (requireInstant) await selectInstantComposer(client);
+  if (input.model === ASTRA_MODEL && (input.thinkingEffort ?? ASTRA_PRO_EFFORT) === ASTRA_PRO_EFFORT) {
+    await selectAstraPro(client);
+  }
   // Now insertText reliably lands.
   // Fresh routes can restore an unsent draft in the redesigned composer.
   // Replace that editor's contents rather than appending our prompt to it.
@@ -1677,8 +1685,8 @@ export async function pollConversationForFinal(
   // sized for WS heartbeats (defaults to 90 s); apply a floor here so a
   // legitimate Pro tail-silence isn't misread as a wedged connection.
   const POLL_IDLE_FLOOR_MS = 6 * 60_000;
-  const effectiveIdleMs =
-    idleTimeoutMs > 0 ? Math.max(idleTimeoutMs, POLL_IDLE_FLOOR_MS) : 0;
+  const pollIdleMs = Number(process.env.ROSETTA_POLL_IDLE_MS ?? idleTimeoutMs);
+  const effectiveIdleMs = pollIdleMs > 0 ? Math.max(pollIdleMs, POLL_IDLE_FLOOR_MS) : 0;
 
   dbg("poll fallback begin", {
     convId: handoff.conversationId,

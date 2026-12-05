@@ -114,6 +114,9 @@ export interface ChromeClient {
   };
   Input: {
     insertText(params: { text: string }): Promise<void>;
+    dispatchMouseEvent(params: {
+      type: "mousePressed" | "mouseReleased"; x: number; y: number; button: "left"; clickCount: number;
+    }): Promise<void>;
     dispatchKeyEvent(params: {
       type: "keyDown" | "keyUp" | "char";
       text?: string;
